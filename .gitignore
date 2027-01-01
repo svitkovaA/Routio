@@ -42,3 +42,7 @@ analysis.py
 *.txt 
 !requirements*
 tcn_test.py
+
+# Population raster (see data/pop_density/README.md)
+/data/pop_density/*
+!/data/pop_density/README.md

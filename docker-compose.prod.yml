@@ -31,6 +31,9 @@ services:
       POSTGRES_PORT: 5432
       TZ: Europe/Bratislava
       PRODUCTION: true
+    volumes:
+      # Population raster for the prediction; kept outside the container, JRC is not always available
+      - ./data/pop_density:/dataset/pop_density
     depends_on:
       db:
         condition: service_healthy
