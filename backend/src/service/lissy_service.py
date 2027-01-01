@@ -52,6 +52,10 @@ class LissyService(ServiceBase[_LissyState]):
     # The number of past days to cache historical delays
     DELAYS_CACHE_DAYS = 7
 
+    # Timeout in seconds for the lists of shapes and delay routes of a day, the first
+    # request for a day that Lissy does not have in its own cache takes about 20 s
+    DAY_LIST_TIMEOUT = 30
+
     def __init__(self) -> None:
         super().__init__()
 
@@ -264,7 +268,11 @@ class LissyService(ServiceBase[_LissyState]):
             # Convert date to API format (months are in format 0-11)
             api_date = f"{date.year}-{date.month - 1}-{date.day}"
 
-            r = await self.__client.get(SHAPES_ROUTES_URL, params={"date": api_date})
+            r = await self.__client.get(
+                SHAPES_ROUTES_URL,
+                params={"date": api_date},
+                timeout=self.DAY_LIST_TIMEOUT
+            )
             r.raise_for_status()
 
             # Validate and deserialize response objects
@@ -274,7 +282,7 @@ class LissyService(ServiceBase[_LissyState]):
             ]
 
         except Exception as e:
-            print(e)
+            print(f"Lissy request failed: {e!r}")
             return None
 
         return data
@@ -298,7 +306,8 @@ class LissyService(ServiceBase[_LissyState]):
             dates_param = f'[["{date}","{date}"]]'
             r = await self.__client.get(
                 DELAY_ROUTES_URL,
-                params={"dates": dates_param}
+                params={"dates": dates_param},
+                timeout=self.DAY_LIST_TIMEOUT
             )
             r.raise_for_status()
 
@@ -310,7 +319,7 @@ class LissyService(ServiceBase[_LissyState]):
             return parsed
         
         except Exception as e:
-            print(e)
+            print(f"Lissy request failed: {e!r}")
             return []
 
     async def __fetch_delay_trips(
@@ -356,7 +365,7 @@ class LissyService(ServiceBase[_LissyState]):
             )
                     
         except Exception as e:
-            print(e)
+            print(f"Lissy request failed: {e!r}")
 
     async def __fetch_shape(
         self,
@@ -383,7 +392,7 @@ class LissyService(ServiceBase[_LissyState]):
             data = LissyShape.model_validate(r.json())
 
         except Exception as e:
-            print(e)
+            print(f"Lissy request failed: {e!r}")
             return None
 
         return data
@@ -554,7 +563,7 @@ class LissyService(ServiceBase[_LissyState]):
                     delays[self.__convert_month(date_res)] = value
 
             except Exception as e:
-                print(e)
+                print(f"Lissy request failed: {e!r}")
                 continue
             
         # Return None if no delay data found
