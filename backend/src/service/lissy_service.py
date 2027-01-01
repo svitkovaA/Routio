@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date as d, timedelta, datetime
 from pathlib import Path
 import shutil
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 from collections import OrderedDict
 import httpx
 from config.datasets import LISSY_DELAY_CACHE_PATH
@@ -56,6 +56,9 @@ class LissyService(ServiceBase[_LissyState]):
     # request for a day that Lissy does not have in its own cache takes about 20 s
     DAY_LIST_TIMEOUT = 30
 
+    # The share of routes that may fail for a day to be still cached
+    MAX_FAILED_ROUTES = 0.1
+
     def __init__(self) -> None:
         super().__init__()
 
@@ -83,7 +86,8 @@ class LissyService(ServiceBase[_LissyState]):
 
     async def reload(self) -> None:
         """
-        On reload updates Lissy data and replaces the internal cache state.
+        On reload updates route shapes and replaces the internal cache state.
+        Historical delays are loaded separately by reload_delays.
         """
         print("Loading Lissy cache")
         
@@ -93,7 +97,7 @@ class LissyService(ServiceBase[_LissyState]):
     # Caching data methods
     async def __load_and_cache_state(self) -> _LissyState:
         """
-        Builds a Lissy service state including shape and historical delays data.
+        Builds a Lissy service state including shape data.
 
         Returns:
             Initialized internal Lissy state
@@ -122,6 +126,15 @@ class LissyService(ServiceBase[_LissyState]):
                     for shape in shapes
                 }
 
+        return _LissyState(shapes_cache=shapes_cache)
+
+    async def reload_delays(self) -> None:
+        """
+        Downloads historical delays of the days missing in the local cache. It takes
+        over a minute for all days, so it runs in background after the startup.
+        """
+        print("Loading Lissy delays")
+
         # Fetch delay routes
         dates_to_delay_routes_map = await self.__get_delay_routes()
 
@@ -133,8 +146,6 @@ class LissyService(ServiceBase[_LissyState]):
             )
             for date, routes in dates_to_delay_routes_map.items()
         ])
-
-        return _LissyState(shapes_cache=shapes_cache)
 
     @staticmethod
     def __get_cache_window(today: d) -> List[d]:
@@ -205,9 +216,21 @@ class LissyService(ServiceBase[_LissyState]):
             routes: List of available delay routes
             date: Date to retrieve data
         """
-        # Fetch delay trip data per date
-        for route in routes:
-            await self.__fetch_delay_trips(route, date)
+        # The directory gets its final name when the day is complete, so that an
+        # interrupted download is repeated on the next reload
+        tmp_dir = self.__cache_dir / f"{date}.tmp"
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        # Fetch delay trip data per route, failed routes are tried once more
+        failed = [route for route in routes if not await self.__fetch_delay_trips(route, date, tmp_dir)]
+        failed = [route for route in failed if not await self.__fetch_delay_trips(route, date, tmp_dir)]
+
+        if failed:
+            print(f"Lissy delays for {date}: {len(failed)} of {len(routes)} routes failed")
+
+        # A few broken routes must not hide the whole day
+        if tmp_dir.exists() and len(failed) <= len(routes) * self.MAX_FAILED_ROUTES:
+            tmp_dir.rename(self.__cache_dir / date)
 
     def __build_delay_routes_map(
         self,
@@ -254,6 +277,18 @@ class LissyService(ServiceBase[_LissyState]):
                 )
 
     # External API fetches
+    @staticmethod
+    def __read_json(response: httpx.Response) -> Any:
+        """
+        Reads the response body. Lissy reports a wrong API key and its own errors
+        as 200 with false.
+        """
+        response.raise_for_status()
+        data = response.json()
+        if data is False:
+            raise ValueError("Lissy answered false, check LISSY_API_KEY")
+        return data
+
     async def __fetch_shapes_routes(self, date: d) -> List[LissyShapesRoutes] | None:
         """
         Fetches route shapes for the given date.
@@ -273,12 +308,12 @@ class LissyService(ServiceBase[_LissyState]):
                 params={"date": api_date},
                 timeout=self.DAY_LIST_TIMEOUT
             )
-            r.raise_for_status()
+            data_json = self.__read_json(r)
 
             # Validate and deserialize response objects
             data = [
                 LissyShapesRoutes.model_validate(obj)
-                for obj in r.json()
+                for obj in data_json
             ]
 
         except Exception as e:
@@ -309,12 +344,12 @@ class LissyService(ServiceBase[_LissyState]):
                 params={"dates": dates_param},
                 timeout=self.DAY_LIST_TIMEOUT
             )
-            r.raise_for_status()
+            data_json = self.__read_json(r)
 
             # Validate and deserialize response objects
             parsed = [
                 LissyAvailableRoute.model_validate(obj)
-                for obj in r.json()
+                for obj in data_json
             ]
             return parsed
         
@@ -325,8 +360,9 @@ class LissyService(ServiceBase[_LissyState]):
     async def __fetch_delay_trips(
         self,
         route: LissyAvailableRoute,
-        date: str
-    ) -> None:
+        date: str,
+        date_dir: Path
+    ) -> bool:
         """
         Fetches available delay route trips for the given dates and transforms
         them into an internal cache structure.
@@ -334,6 +370,10 @@ class LissyService(ServiceBase[_LissyState]):
         Args:
             route: Route descriptor
             date: Date already in API format
+            date_dir: Directory to store the trips of the date
+
+        Returns:
+            True on success
         """
         # Build date range required for the delay API
         date_range = f'[["{date}","{date}"]]'
@@ -350,22 +390,24 @@ class LissyService(ServiceBase[_LissyState]):
                     "route_id": route_id
                 }
             )
-            r.raise_for_status()
+            data_json = self.__read_json(r)
 
             # Deserialize API response
             raw_delay_trips = [
                 LissyDelayTrips.model_validate(obj)
-                for obj in r.json()
+                for obj in data_json
             ]
 
             # Transform response into internal cache model
             self.__build_delay_routes_map(
                 raw_delay_trips,
-                self.__cache_dir / date / route_short_name
+                date_dir / route_short_name
             )
+            return True
                     
         except Exception as e:
             print(f"Lissy request failed: {e!r}")
+            return False
 
     async def __fetch_shape(
         self,
@@ -386,10 +428,10 @@ class LissyService(ServiceBase[_LissyState]):
                 SHAPE_URL, 
                 params={"shape_id": shape_id}
             )
-            r.raise_for_status()
+            data_json = self.__read_json(r)
 
             # Validate and parse response
-            data = LissyShape.model_validate(r.json())
+            data = LissyShape.model_validate(data_json)
 
         except Exception as e:
             print(f"Lissy request failed: {e!r}")
@@ -548,10 +590,10 @@ class LissyService(ServiceBase[_LissyState]):
                     DELAY_DATA_URL, 
                     params={"dates": dates_param, "trip_id": trip_id}
                 )
-                r.raise_for_status()
+                data_json = self.__read_json(r)
 
                 # Expected json format: { date: { stop_index: { timestamp: delay_value }}}
-                data: Dict[str, Dict[str, Dict[str, int]]] = r.json()
+                data: Dict[str, Dict[str, Dict[str, int]]] = data_json
                 for date_res, delay in data.items():
                     # Extract delay data for requested stop index
                     delay_data = delay[str(index)]

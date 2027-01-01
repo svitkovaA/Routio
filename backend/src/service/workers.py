@@ -181,10 +181,22 @@ async def database_worker():
 
 async def lissy_worker():
     """
-    Periodic worker for updating data retrieved from Lissy.
+    Worker for data retrieved from Lissy. Historical delays are loaded right after
+    the startup, then everything is updated periodically.
     """
+    service = LissyService.get_instance()
+
+    async def reload_lissy():
+        await service.reload()
+        await service.reload_delays()
+
+    try:
+        await service.reload_delays()
+    except Exception:
+        logging.exception("Initial reload_delays failed")
+
     await run_periodic(
-        LissyService.get_instance().reload,
+        reload_lissy,
         lambda: seconds_until_next(**LISSY_INTERVAL)
     )
 

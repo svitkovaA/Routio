@@ -46,3 +46,6 @@ tcn_test.py
 # Population raster (see data/pop_density/README.md)
 /data/pop_density/*
 !/data/pop_density/README.md
+
+# Downloaded by the backend
+/data/lissy_cache/

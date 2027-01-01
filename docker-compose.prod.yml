@@ -34,6 +34,8 @@ services:
     volumes:
       # Population raster for the prediction; kept outside the container, JRC is not always available
       - ./data/pop_density:/dataset/pop_density
+      # Historical delays from Lissy, otherwise downloaded again after each deploy
+      - ./data/lissy_cache:/dataset/lissy_cache
     depends_on:
       db:
         condition: service_healthy
